@@ -72,13 +72,13 @@ make package/luci-app-dnsproxy/compile V=99
 For a pure LuCI package no OpenWrt SDK is required:
 
 ```
-python3 scripts/build-packages.py --version 2026.11.27-r4
+python3 scripts/build-packages.py --version 2026.11.28-r1
 ```
 
 The script writes to `dist/`:
 
-- `luci-app-dnsproxy_2026.11.27-r4_all.ipk` — for opkg (OpenWrt <= 24.10)
-- `luci-app-dnsproxy-2026.11.27-r4.apk` — for apk (OpenWrt >= 25.12)
+- `luci-app-dnsproxy_2026.11.28-r1_all.ipk` — for opkg (OpenWrt <= 24.10)
+- `luci-app-dnsproxy-2026.11.28-r1.apk` — for apk (OpenWrt >= 25.12)
 - `luci-app-dnsproxy.rsa.pub` — public key for the signed apk
 
 The first run also creates the signing key in `keys/`. Keep the private key
@@ -88,11 +88,11 @@ Install the package:
 
 ```
 # opkg
-opkg install luci-app-dnsproxy_2026.11.27-r4_all.ipk
+opkg install luci-app-dnsproxy_2026.11.28-r1_all.ipk
 
 # apk: install the public key once, then the package
 cp luci-app-dnsproxy.rsa.pub /etc/apk/keys/
-apk add /tmp/luci-app-dnsproxy-2026.11.27-r4.apk
+apk add /tmp/luci-app-dnsproxy-2026.11.28-r1.apk
 ```
 
 An apk built with `--no-sign` has to be installed with
