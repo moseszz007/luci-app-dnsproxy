@@ -9,6 +9,26 @@ its own bootstrap, upstream, and fallback server lists and can apply all three
 lists at once.  Editable example profiles for Cloudflare, Quad9, Google, and a
 mixed parallel setup are included to demonstrate the feature.
 
+## Editing servers
+
+The **Upstreams** tab edits the live configuration directly:
+
+- Type a server into the input field and press `+` or `Enter` to add it.
+- Click an existing entry to move it back into the input field, change it and
+  add it again.
+- Drag entries to reorder them; click the `Г—` area on the right to delete one.
+- Upstreams may be plain addresses (`1.1.1.1`), DoH (`https://...`), DoT
+  (`tls://...`), DoQ (`quic://...`), DNSCrypt (`sdns://...`), or domain-specific
+  rules such as `[/lan/]192.168.1.1:53`.
+- Long domain rules such as `[/a.com/b.com/.../]1.1.1.1` are collapsed into a
+  compact summary. Click the summary to expand the domain list, or press
+  **Edit** to change the whole rule in a text area.
+
+Profiles are optional: press **Apply** in a profile row to copy its lists into
+the live configuration, or press **Save current as profile** to create a new
+template from the lists currently shown.  The **Active** badge marks the
+profile that matches the saved configuration.
+
 ## Requirements
 
 - OpenWrt >= 24.10
@@ -46,6 +66,38 @@ make menuconfig
 # Start compiling
 make package/luci-app-dnsproxy/compile V=99
 ```
+
+## Build ipk and apk packages
+
+For a pure LuCI package no OpenWrt SDK is required:
+
+```
+python3 scripts/build-packages.py --version 2026.11.27-r4
+```
+
+The script writes to `dist/`:
+
+- `luci-app-dnsproxy_2026.11.27-r4_all.ipk` — for opkg (OpenWrt <= 24.10)
+- `luci-app-dnsproxy-2026.11.27-r4.apk` — for apk (OpenWrt >= 25.12)
+- `luci-app-dnsproxy.rsa.pub` — public key for the signed apk
+
+The first run also creates the signing key in `keys/`. Keep the private key
+there and do not commit it; `dist/` and `keys/` are ignored by Git.
+
+Install the package:
+
+```
+# opkg
+opkg install luci-app-dnsproxy_2026.11.27-r4_all.ipk
+
+# apk: install the public key once, then the package
+cp luci-app-dnsproxy.rsa.pub /etc/apk/keys/
+apk add /tmp/luci-app-dnsproxy-2026.11.27-r4.apk
+```
+
+An apk built with `--no-sign` has to be installed with
+`apk add --allow-untrusted <file>.apk`. Signing needs Python's
+`cryptography` module (`pip install cryptography`).
 
 [dnsproxy]: https://github.com/AdguardTeam/dnsproxy
 
