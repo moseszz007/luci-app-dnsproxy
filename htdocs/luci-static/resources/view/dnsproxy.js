@@ -33,6 +33,20 @@ const callHostHints = rpc.declare({
 	expect: { '': {} }
 });
 
+const callUciApply = rpc.declare({
+	object: 'uci',
+	method: 'apply',
+	params: [ 'timeout', 'rollback' ],
+	expect: { '': {} }
+});
+
+const callRestart = rpc.declare({
+	object: 'rc',
+	method: 'init',
+	params: [ 'name', 'action' ],
+	expect: { '': {} }
+});
+
 function withTimeout(promise, timeout, fallback) {
 	return Promise.race([
 		Promise.resolve(promise),
@@ -58,6 +72,13 @@ function notify(message, type) {
 function listValues(value) {
 	return L.toArray(value).filter((item) => item != null && item !== '');
 }
+
+/* Выключенные записи списка храним рядом: <option>_disabled. Сам сервис читает
+ * только <option>, поэтому «снятая галочка» = запись не участвует в работе,
+ * но остаётся в списке и включается обратно одним кликом. */
+const disabledKey = (option) => option + '_disabled';
+const disabledState = {};
+const stateKey = (section_id, option) => section_id + '\u0000' + option;
 
 function sameValues(a, b) {
 	const left = listValues(a);
@@ -111,6 +132,8 @@ function applyProfile(profile_id) {
 	profileListOptions.forEach((option) => {
 		const values = listValues(profile[option]);
 		uci.set(conf, 'servers', option, values.length ? values : null);
+		/* профиль всегда включает всё, что в нём записано */
+		uci.set(conf, 'servers', disabledKey(option), null);
 	});
 
 	const mode = profile.upstream_mode ? profile.upstream_mode.trim() : '';
@@ -144,7 +167,9 @@ function readList(option) {
 	if (input && input.value.trim() && !input.classList.contains('cbi-input-invalid'))
 		values.push(input.value.trim());
 
-	return values.filter((value, index) => values.indexOf(value) === index);
+	const off = disabledState[stateKey('servers', option)] || new Set();
+
+	return values.filter((value, index) => values.indexOf(value) === index && !off.has(value));
 }
 
 function saveCurrentAsProfile() {
@@ -348,7 +373,10 @@ function ensureRuleStyles() {
 		'.dnsproxy-rule-actions{display:inline-flex;gap:.25em;margin-left:.25em}',
 		'.dnsproxy-rule-actions .cbi-button{padding:.05em .45em;font-size:.85em}',
 		'.dnsproxy-domains{display:flex;flex-wrap:wrap;gap:.25em;max-height:11em;overflow:auto;margin:.35em 0 .1em 1.3em;padding:.25em;border-left:2px solid rgba(127,127,127,.35)}',
-		'.dnsproxy-domain{font-size:.85em;white-space:nowrap;padding:.05em .35em;border-radius:.25em;background:rgba(127,127,127,.15)}'
+		'.dnsproxy-domain{font-size:.85em;white-space:nowrap;padding:.05em .35em;border-radius:.25em;background:rgba(127,127,127,.15)}',
+		'.dnsproxy-enable{flex:0 0 auto;margin:0 .45em 0 0;cursor:pointer;vertical-align:middle}',
+		'.cbi-dynlist .item.dnsproxy-off{opacity:.55}',
+		'.cbi-dynlist .item.dnsproxy-off > span{text-decoration:line-through}'
 	].join('\n')));
 }
 
@@ -477,7 +505,31 @@ function editRuleModal(item, node) {
 const EditableList = form.DynamicList.extend({
 	__name__: 'CBI.EditableList',
 
+	load(section_id) {
+		const on = listValues(this.super('load', section_id));
+		const cfg = this.uciconfig ?? this.section.uciconfig ?? this.map.config;
+		const sec = this.ucisection ?? section_id;
+		const off = listValues(this.map.data.get(cfg, sec, disabledKey(this.option)));
+
+		disabledState[stateKey(section_id, this.option)] = new Set(off);
+
+		return on.concat(off);
+	},
+
+	write(section_id, formvalue) {
+		const values = (this.formvalue(section_id) || [])
+			.filter((value) => value != null && value !== '');
+		const off = disabledState[stateKey(section_id, this.option)] || new Set();
+
+		const on = values.filter((value) => !off.has(value));
+		const disabled = values.filter((value) => off.has(value));
+
+		uci.set(this.config, section_id, this.option, on.length ? on : null);
+		uci.set(this.config, section_id, disabledKey(this.option), disabled.length ? disabled : null);
+	},
+
 	renderWidget(section_id, option_index, cfgvalue) {
+		const self = this;
 		const node = this.super('renderWidget', [section_id, option_index, cfgvalue]);
 		const input = node.querySelector('.add-item > input.cbi-input-text');
 
@@ -487,10 +539,78 @@ const EditableList = form.DynamicList.extend({
 		ensureRuleStyles();
 		decorateRuleItems(node);
 
+		const off = disabledState[stateKey(section_id, this.option)] || new Set();
+
+		const decorateToggles = () => {
+			node.querySelectorAll('.item').forEach((item) => {
+				if (item.dataset.dnsproxyToggle === '1')
+					return;
+
+				const hidden = item.querySelector('input[type="hidden"]');
+				if (!hidden)
+					return;
+
+				item.dataset.dnsproxyToggle = '1';
+
+				const box = E('input', {
+					'type': 'checkbox',
+					'class': 'dnsproxy-enable',
+					'title': _('Disable this entry without deleting it')
+				});
+
+				box.checked = !off.has(hidden.value);
+				item.classList.toggle('dnsproxy-off', !box.checked);
+
+				box.addEventListener('mousedown', (ev) => ev.stopPropagation());
+				box.addEventListener('click', (ev) => ev.stopPropagation());
+				box.addEventListener('change', () => {
+					if (box.checked)
+						off.delete(hidden.value);
+					else
+						off.add(hidden.value);
+
+					item.classList.toggle('dnsproxy-off', !box.checked);
+
+					/* сразу раскладываем записи по двум спискам: активные — в
+					 * upstream, выключенные — в upstream_disabled */
+					const values = Array.prototype.map.call(
+						node.querySelectorAll('.item input[type="hidden"]'),
+						(input) => input.value).filter(Boolean);
+					const on = values.filter((value) => !off.has(value));
+					const disabled = values.filter((value) => off.has(value));
+
+					uci.set(conf, section_id, self.option, on.length ? on : null);
+					uci.set(conf, section_id, disabledKey(self.option), disabled.length ? disabled : null);
+
+					/* применяем сразу (без rollback-таймера), чтобы не зависеть
+					 * от кнопки «Сохранить и применить» */
+					window.clearTimeout(node.__dnsproxyApplyTimer);
+					node.__dnsproxyApplyTimer = window.setTimeout(() => {
+						uci.save()
+							.then(() => callUciApply(10, false))
+							.then(() => callRestart('dnsproxy', 'restart'))
+							.then(() => notify(box.checked
+								? _('Entry enabled and applied.')
+								: _('Entry disabled and applied.'), 'info'))
+							.catch((e) => notify(_('Failed to apply the change: %s').format(e.message || e), 'error'));
+					}, 700);
+				});
+
+				item.insertBefore(box, item.firstChild);
+			});
+		};
+
+		decorateToggles();
+
 		if (window.MutationObserver)
-			new MutationObserver(() => decorateRuleItems(node)).observe(node, { childList: true });
+			new MutationObserver(() => {
+				decorateRuleItems(node);
+				decorateToggles();
+			}).observe(node, { childList: true });
 
 		node.addEventListener('click', (ev) => {
+			if (ev.target.closest('.dnsproxy-enable'))
+				return;
 			const item = ev.target.closest('.item');
 
 			if (!item || !node.contains(item))
@@ -725,7 +845,7 @@ return view.extend({
 		so = ss.option(EditableList, 'upstream', _('Upstream DNS Server'),
 			_('One server per entry. Examples: %s.').format('1.1.1.1, tls://dns.adguard-dns.com, https://dns.google/dns-query, quic://dns.adguard-dns.com, sdns://…') + '<br>' +
 			_('A domain-specific upstream looks like %s.').format('[/lan/]192.168.1.1:53') + '<br>' +
-			_('Click an entry to edit it. Drag entries to reorder, use × to delete.'));
+			_('Uncheck an entry to disable it without deleting. Click an entry to edit it. Drag to reorder, use × to delete.'));
 		so.placeholder = 'https://dns.example/dns-query';
 		so.rmempty = false;
 		so.validate = validateServerValue;
